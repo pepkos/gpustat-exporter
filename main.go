@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -28,6 +29,8 @@ var (
 	listenAddress  = flag.String("web.listen-address", ":9101", "Address to listen on for web interface and telemetry")
 	metricsPath    = flag.String("web.telemetry-path", "/metrics", "Path under which to expose metrics")
 	gpustatPath    = flag.String("gpustat.path", "gpustat", "Path to gpustat binary")
+	gputempsPath   = flag.String("gputemps.path", "gputemps", "Path to gputemps binary")
+	gputempsEnable = flag.Bool("gputemps.enabled", false, "Enable collection from gputemps --json --once")
 	scrapeInterval = flag.Duration("scrape.interval", 30*time.Second, "Interval between gpustat scrapes")
 
 	// Track previous metric label sets for cleanup
@@ -87,6 +90,33 @@ var (
 			Help:      "Number of processes running on GPU",
 		},
 		[]string{"hostname", "gpu_index", "gpu_name"},
+	)
+
+	gpuCoreTemperature = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Namespace: namespace,
+			Name:      "core_temperature_celsius",
+			Help:      "GPU core temperature in Celsius from gputemps",
+		},
+		[]string{"hostname", "gpu_index"},
+	)
+
+	gpuJunctionTemperature = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Namespace: namespace,
+			Name:      "junction_temperature_celsius",
+			Help:      "GPU junction temperature in Celsius from gputemps",
+		},
+		[]string{"hostname", "gpu_index"},
+	)
+
+	gpuVRAMTemperature = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Namespace: namespace,
+			Name:      "vram_temperature_celsius",
+			Help:      "GPU VRAM temperature in Celsius from gputemps",
+		},
+		[]string{"hostname", "gpu_index"},
 	)
 
 	gpuUserMemory = prometheus.NewGaugeVec(
@@ -157,6 +187,18 @@ type GPUStatOutput struct {
 	GPUs          []GPUInfo
 }
 
+type GPUTempsOutput struct {
+	Timestamp int64         `json:"timestamp"`
+	GPUs      []GPUTempsGPU `json:"gpus"`
+}
+
+type GPUTempsGPU struct {
+	Index    int     `json:"index"`
+	Core     float64 `json:"core"`
+	Junction float64 `json:"junction"`
+	VRAM     float64 `json:"vram"`
+}
+
 func init() {
 	// Register metrics with Prometheus
 	prometheus.MustRegister(gpuTemperature)
@@ -165,6 +207,9 @@ func init() {
 	prometheus.MustRegister(gpuMemoryTotal)
 	prometheus.MustRegister(gpuMemoryUtilization)
 	prometheus.MustRegister(gpuProcessCount)
+	prometheus.MustRegister(gpuCoreTemperature)
+	prometheus.MustRegister(gpuJunctionTemperature)
+	prometheus.MustRegister(gpuVRAMTemperature)
 	prometheus.MustRegister(gpuUserMemory)
 	prometheus.MustRegister(gpuProcessMemory)
 	prometheus.MustRegister(driverVersion)
@@ -302,6 +347,32 @@ func parseProcesses(processesStr string) []ProcessInfo {
 	return processes
 }
 
+func collectGPUTempsMetrics(hostname string) error {
+	cmd := exec.Command(*gputempsPath, "--json", "--once")
+	output, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("failed to execute gputemps: %w", err)
+	}
+
+	var temps GPUTempsOutput
+	if err := json.Unmarshal(output, &temps); err != nil {
+		return fmt.Errorf("failed to parse gputemps output: %w", err)
+	}
+
+	gpuCoreTemperature.Reset()
+	gpuJunctionTemperature.Reset()
+	gpuVRAMTemperature.Reset()
+
+	for _, gpu := range temps.GPUs {
+		gpuIndex := strconv.Itoa(gpu.Index)
+		gpuCoreTemperature.WithLabelValues(hostname, gpuIndex).Set(gpu.Core)
+		gpuJunctionTemperature.WithLabelValues(hostname, gpuIndex).Set(gpu.Junction)
+		gpuVRAMTemperature.WithLabelValues(hostname, gpuIndex).Set(gpu.VRAM)
+	}
+
+	return nil
+}
+
 // collectMetrics runs gpustat and updates Prometheus metrics
 func collectMetrics() error {
 	start := time.Now()
@@ -429,6 +500,12 @@ func collectMetrics() error {
 	previousUserMemoryLabels = currentUserMemoryLabels
 	previousProcessMemoryLabels = currentProcessMemoryLabels
 
+	if *gputempsEnable {
+		if err := collectGPUTempsMetrics(stats.Hostname); err != nil {
+			log.Printf("Warning: failed to collect gputemps metrics: %v", err)
+		}
+	}
+
 	duration := time.Since(start).Seconds()
 	scrapeDuration.Set(duration)
 	scrapeSuccess.Set(1)
@@ -460,6 +537,11 @@ func main() {
 	// Check if gpustat is available
 	if _, err := exec.LookPath(*gpustatPath); err != nil {
 		log.Fatalf("gpustat command not found. Please install it: sudo apt install gpustat")
+	}
+	if *gputempsEnable {
+		if _, err := exec.LookPath(*gputempsPath); err != nil {
+			log.Fatalf("gputemps command not found but gputemps.enabled=true")
+		}
 	}
 
 	// Start metrics collector in background

@@ -65,7 +65,24 @@ docker run -d \
 - `--web.listen-address` - Address to listen on (default: `:9101`)
 - `--web.telemetry-path` - Metrics path (default: `/metrics`)
 - `--gpustat.path` - Path to gpustat binary (default: `gpustat`)
+- `--gputemps.enabled` - Enable `gputemps --json --once` collection (default: `false`)
+- `--gputemps.path` - Path to gputemps binary (default: `gputemps`)
 - `--scrape.interval` - Scrape interval (default: `30s`)
+
+### Build Binary From Dockerfile
+
+Use [`scripts/build-gputemps-docker.sh`](scripts/build-gputemps-docker.sh) to build from an existing `Dockerfile` and copy the binary from the image.
+
+```bash
+SOURCE_DIR=/path/to/source ./scripts/build-gputemps-docker.sh ./bin/output-binary
+```
+
+Script parameters:
+
+- `SOURCE_DIR` - Build context directory containing `Dockerfile` (default: current directory)
+- `IMAGE_NAME` - Temporary image tag to build (default: `gputemps-builder:local`)
+- `BINARY_IN_IMAGE` - Binary path inside container; if not set, auto-detects common paths
+- First positional argument - Output path on host (default: `./bin/gputemps`)
 
 ## Metrics
 
@@ -76,6 +93,9 @@ docker run -d \
 - `gpustat_memory_utilization_percent` - GPU memory utilization
 - `gpustat_process_count` - Number of processes on GPU
 - `gpustat_user_memory_megabytes` - Memory used by user
+- `gpustat_core_temperature_celsius` - Core temperature from `gputemps`
+- `gpustat_junction_temperature_celsius` - Junction temperature from `gputemps`
+- `gpustat_vram_temperature_celsius` - VRAM temperature from `gputemps`
 - `nvidia_driver_info` - NVIDIA driver version
 
 ## Prometheus Configuration
